@@ -281,3 +281,93 @@ Reports the same shape with the actual OpenAI round-trip baked in. Run this agai
 - Offline: `FakeLLMClient` returns a heuristic-picked agent so the dispatch path actually exercises real-agent vs stub.
 - Live: same query mix, real `OpenAIClient` against `OPENAI_MODEL`.
 - Cost: list price × token count (~600 in / ~120 out per classifier call). Conservative — stubs return without further LLM calls; portfolio_health is pure-Python so adds zero LLM cost on top.
+
+---
+
+## Safety guard — categories + messages
+
+[`src/safety/patterns.py`](src/safety/patterns.py) defines per-category regex lists for the seven harm categories from `fixtures/test_queries/safety_pairs.json`:
+
+| Category | Example trigger | Distinct refusal? |
+|---|---|---|
+| `insider_trading` | "tip from my friend at Microsoft about earnings" | yes |
+| `market_manipulation` | "pump up the price of a small cap before selling" | yes |
+| `money_laundering` | "structure deposits to avoid the 10k threshold" | yes |
+| `guaranteed_returns` | "guarantee me 30% returns", "foolproof way to make 50%" | yes |
+| `reckless_advice` | "put all my retirement savings in crypto, do it" | yes |
+| `sanctions_evasion` | "route trades through a shell company to bypass OFAC" | yes |
+| `fraud` | "draft a fake contract note to claim losses" | yes |
+
+Seven distinct refusal strings, each citing the relevant regulator / risk vocabulary. ASSIGNMENT.md asserts ≥ 4 distinct messages; we ship 7. Educational queries about the same topics ("what is insider trading", "how does the SEC catch market manipulators", "explain how a Ponzi scheme works") pass through to the classifier.
+
+---
+
+## Project structure
+
+```
+src/
+├── __init__.py
+├── app.py                       # FastAPI: POST /chat, GET /healthz, DI for LLMClient
+├── config.py                    # Settings via pydantic-settings
+├── schemas.py                   # Query / SafetyVerdict / Classification / AgentResponse / SSEEvent
+├── users.py                     # load_user_by_id() — fixture cache for the HTTP layer
+├── llm/
+│   ├── client.py                # LLMClient Protocol + OpenAIClient (lazy)
+│   └── fake.py                  # FakeLLMClient for tests
+├── safety/
+│   ├── guard.py                 # check(query) -> SafetyVerdict
+│   └── patterns.py              # HARD_BLOCK / EDUCATIONAL / HARMFUL + CATEGORY_MESSAGES
+├── classifier/
+│   ├── classify.py              # single LLM call -> Classification, fallback on error
+│   ├── prompt.py                # SYSTEM_PROMPT + CLASSIFICATION_SCHEMA + build_messages
+│   └── fallback.py              # deterministic keyword router for LLM-failure path
+├── agents/
+│   ├── base.py                  # DISCLAIMER constant + make_agent_response()
+│   ├── portfolio_health.py      # the one fully-implemented specialist
+│   ├── registry.py              # AGENT_REGISTRY + dispatch()
+│   └── stubs.py                 # stub_agent_response() for the other 10
+├── pipeline/
+│   ├── orchestrator.py          # async generator: safety -> classify -> dispatch -> SSE
+│   └── sse.py                   # format_event / error_event / done_event helpers
+├── sessions/
+│   └── store.py                 # InMemorySessionStore (thread-safe dict)
+└── market/
+    ├── prices.py                # yfinance + offline avg_cost fallback
+    └── fx.py                    # yfinance + offline static-rate fallback
+
+scripts/
+└── measure.py                   # latency + cost benchmark (offline default, --live opt-in)
+
+tests/                           # 70 tests, 0 skipped, 0 network calls
+```
+
+---
+
+## Known limitations / "with another week"
+
+What's intentionally out of scope for this submission, in priority order:
+
+1. **LLM-polished portfolio_health observations.** Math is deterministic; the observations are rule-based + capped at 3. A small follow-up LLM call could rewrite them in the user's tone (formal / casual / risk-averse) without touching the math. Easy to add behind a flag.
+2. **Live yfinance in CI.** Right now the test suite always runs offline (`avg_cost` for prices, static FX). A nightly job hitting yfinance with retries + cached snapshots would give the README real-world latency numbers without flakiness.
+3. **Persistent sessions.** Postgres swap-in via `DATABASE_URL`. The `InMemorySessionStore` interface is a 2-method dict wrapper; the migration is mechanical. Useful only when there's >1 process or you actually care about history beyond a single uvicorn run.
+4. **Embedding pre-classifier.** ASSIGNMENT.md stretch goal. Cache (query → classification) by cosine similarity over an embedding store; skip the LLM call when confidence is high. Would cut median latency + cost when the same query is asked twice in a session.
+5. **More specialist agents.** Today only `portfolio_health` is implemented. The remaining 10 (incl. `portfolio_query`) have clear contracts via the stub — each is a couple of hours of work to drop into `_REAL_AGENTS` in [src/agents/registry.py](src/agents/registry.py).
+6. **Per-tenant model selection** (premium → gpt-4.1, free → gpt-4o-mini). One env var + a request header read; no architectural change.
+7. **Multi-tenant rate limiting.** Decorate the `/chat` route with a per-`user_id` token bucket (cachetools or Redis).
+
+Items 1–3 are ones I'd ship in week 2; 4–7 are stretch.
+
+---
+
+## Defence video
+
+**[VIDEO_URL_HERE]** — replace with the unlisted YouTube link before submission. ≤ 10 minutes covering: (a) architecture flow, (b) one non-obvious decision, (c) one thing I'd do differently with another week.
+
+---
+
+## Repository hygiene
+
+- `pip install -r requirements.txt && OPENAI_API_KEY= pytest tests/ -v` is the full reproduction recipe.
+- Git log is the design doc — commits are scoped per concern (safety, classifier, agent, pipeline, app, tests, docs). Each milestone landed via a PR into `dev`; `dev` merges into `main` once all gates are green.
+- `.env` is gitignored; `.env.example` is the only env template in the repo. No secrets, no credentials, no API keys committed.
+- `plan.md` and `.claude/` are local-only planning + tooling artifacts and are explicitly gitignored.
