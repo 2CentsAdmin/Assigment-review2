@@ -9,8 +9,9 @@ uvicorn[standard]>=0.29.0
 sse-starlette>=1.8.2       # SSE is required by the assignment; this is the path of least resistance
 httpx>=0.27.0              # async HTTP client + TestClient
 
-# --- Validation ---
+# --- Validation + settings ---
 pydantic>=2.7.0
+pydantic-settings>=2.0.0   # env-driven Settings class for src/config.py
 
 # --- LLM ---
 openai>=1.30.0             # OpenAI Python SDK — structured outputs, streaming
