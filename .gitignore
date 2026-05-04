@@ -36,3 +36,7 @@ Thumbs.db
 # Misc
 *.log
 tmp/
+
+# Local-only planning + tooling artifacts (never commit)
+plan.md
+.claude/
